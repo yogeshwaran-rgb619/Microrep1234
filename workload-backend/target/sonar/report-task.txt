@@ -1,0 +1,6 @@
+projectKey=MIcro-project
+serverUrl=http://localhost:9000
+serverVersion=9.9.0.65466
+dashboardUrl=http://localhost:9000/dashboard?id=MIcro-project
+ceTaskId=AZ2L-Af7Pt78PQ5iehwN
+ceTaskUrl=http://localhost:9000/api/ce/task?id=AZ2L-Af7Pt78PQ5iehwN
