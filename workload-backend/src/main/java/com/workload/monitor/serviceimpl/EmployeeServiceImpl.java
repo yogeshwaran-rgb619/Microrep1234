@@ -1,55 +1,132 @@
-package com.workload.monitor.serviceimpl;
-import com.workload.monitor.service.EmailService;
-import jakarta.mail.internet.MimeMessage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
+package com.workload.monitor.serviceImpl;
+
+import com.workload.monitor.dto.request.WorkloadEntryRequest;
+import com.workload.monitor.dto.response.BurnoutResponse;
+import com.workload.monitor.dto.response.UserResponse;
+import com.workload.monitor.dto.response.WorkloadEntryResponse;
+import com.workload.monitor.entity.BurnoutResult;
+import com.workload.monitor.entity.User;
+import com.workload.monitor.entity.WorkloadEntry;
+import com.workload.monitor.exception.ResourceNotFoundException;
+import com.workload.monitor.repository.BurnoutResultRepository;
+import com.workload.monitor.repository.UserRepository;
+import com.workload.monitor.repository.WorkloadEntryRepository;
+import com.workload.monitor.service.EmployeeService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.stream.Collectors;
 
 @Service
-public class EmployeeServiceImpl implements EmailService {
-    private static final Logger log = LoggerFactory.getLogger(EmployeeServiceImpl.class);
-    private final JavaMailSender mailSender;
-    public EmployeeServiceImpl(JavaMailSender mailSender) { this.mailSender = mailSender; }
+public class EmployeeServiceImpl implements EmployeeService {
 
-    @Override
-    public void sendWelcomeEmail(String to, String username, String tempPassword) {
-        try {
-            MimeMessage msg = mailSender.createMimeMessage();
-            MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
-            h.setTo(to);
-            h.setSubject("Welcome to Workload Monitor — Your Credentials");
-            h.setText("<div style=\'font-family:Arial,sans-serif;max-width:600px;margin:auto;\'>"
-                + "<div style=\'background:#27235C;padding:24px;\'><h2 style=\'color:#fff;margin:0;\'>Welcome to Workload Monitor</h2></div>"
-                + "<div style=\'padding:32px;background:#fafafa;\'>"
-                + "<p>Your account has been created. Use the credentials below to log in:</p>"
-                + "<table style=\'border-collapse:collapse;width:100%;\'>"
-                + "<tr><td style=\'padding:10px;border:1px solid #ddd;font-weight:bold;\'>Username</td><td style=\'padding:10px;border:1px solid #ddd;\'>" + username + "</td></tr>"
-                + "<tr><td style=\'padding:10px;border:1px solid #ddd;font-weight:bold;\'>Temporary Password</td><td style=\'padding:10px;border:1px solid #ddd;font-family:monospace;\'>" + tempPassword + "</td></tr>"
-                + "</table>"
-                + "<p style=\'color:#E01950;font-weight:bold;\'>You must change your password on first login.</p>"
-                + "<p>Login at: <a href=\'http://localhost:5174\'>http://localhost:5174</a></p>"
-                + "</div></div>", true);
-            mailSender.send(msg);
-            log.info("Welcome email sent to {}", to);
-        } catch (Exception e) { log.error("Failed to send welcome email to {}: {}", to, e.getMessage()); }
+    private final UserRepository userRepository;
+    private final WorkloadEntryRepository workloadEntryRepository;
+    private final BurnoutResultRepository burnoutResultRepository;
+
+    public EmployeeServiceImpl(UserRepository userRepository,
+                               WorkloadEntryRepository workloadEntryRepository,
+                               BurnoutResultRepository burnoutResultRepository) {
+        this.userRepository = userRepository;
+        this.workloadEntryRepository = workloadEntryRepository;
+        this.burnoutResultRepository = burnoutResultRepository;
     }
 
     @Override
-    public void sendPasswordResetConfirmation(String to, String fullName) {
-        try {
-            MimeMessage msg = mailSender.createMimeMessage();
-            MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
-            h.setTo(to);
-            h.setSubject("Password Reset Successful — Workload Monitor");
-            h.setText("<div style=\'font-family:Arial,sans-serif;max-width:600px;\'>"
-                + "<div style=\'background:#27235C;padding:24px;\'><h2 style=\'color:#fff;\'>Password Reset Confirmed</h2></div>"
-                + "<div style=\'padding:32px;\'><p>Hi <strong>" + fullName + "</strong>, your password was successfully reset.</p>"
-                + "<p style=\'color:#E01950;\'>If you did not request this, contact your administrator immediately.</p>"
-                + "</div></div>", true);
-            mailSender.send(msg);
-            log.info("Reset confirmation sent to {}", to);
-        } catch (Exception e) { log.error("Failed to send reset confirmation: {}", e.getMessage()); }
+    @Transactional
+    public WorkloadEntryResponse submitWorkload(WorkloadEntryRequest request, String email) {
+        User user = userRepository.findByEmailWithDetails(email)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + email));
+
+        WorkloadEntry entry = new WorkloadEntry();
+        entry.setUser(user);
+        entry.setEntryDate(request.getEntryDate() != null ? request.getEntryDate() : LocalDate.now());
+        entry.setWorkingHours(request.getWorkingHours());
+        entry.setStressLevel(request.getStressLevel());
+        entry.setTaskCategory(request.getTaskCategory());
+        entry.setWorkIntensity(request.getWorkIntensity());
+
+        WorkloadEntry saved = workloadEntryRepository.save(entry);
+        return mapToResponse(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<WorkloadEntryResponse> getWorkloadHistory(String email, LocalDate start, LocalDate end) {
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + email));
+
+        LocalDate effectiveEnd = end != null ? end : LocalDate.now();
+        LocalDate effectiveStart = start != null ? start : effectiveEnd.minusMonths(1);
+
+        return workloadEntryRepository.findByUserIdAndDateRange(user.getId(), effectiveStart, effectiveEnd)
+                .stream()
+                .map(this::mapToResponse)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BurnoutResponse getBurnout(String email) {
+        User user = userRepository.findByEmailWithDetails(email)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + email));
+
+        return burnoutResultRepository.findTopByUserIdOrderByCalculatedAtDesc(user.getId())
+                .map(this::mapToBurnoutResponse)
+                .orElseGet(() -> {
+                    BurnoutResponse response = new BurnoutResponse();
+                    response.setUserId(user.getId());
+                    response.setFullName(user.getFullName());
+                    response.setBurnoutLevel("LOW");
+                    response.setReason("No burnout calculation available yet.");
+                    return response;
+                });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public UserResponse getProfile(String email) {
+        User user = userRepository.findByEmailWithDetails(email)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + email));
+
+        UserResponse response = new UserResponse();
+        response.setId(user.getId());
+        response.setFullName(user.getFullName());
+        response.setEmail(user.getEmail());
+        response.setUsername(user.getUsername());
+        response.setRole(user.getRole() != null ? user.getRole().getName() : null);
+        response.setActive(user.isActive());
+        if (user.getReportingManager() != null) {
+            response.setReportingManagerName(user.getReportingManager().getFullName());
+        }
+        return response;
+    }
+
+    private WorkloadEntryResponse mapToResponse(WorkloadEntry entry) {
+        WorkloadEntryResponse response = new WorkloadEntryResponse();
+        response.setId(entry.getId());
+        response.setUserId(entry.getUser() != null ? entry.getUser().getId() : null);
+        response.setUsername(entry.getUser() != null ? entry.getUser().getUsername() : null);
+        response.setEntryDate(entry.getEntryDate());
+        response.setWorkingHours(entry.getWorkingHours());
+        response.setStressLevel(entry.getStressLevel());
+        response.setTaskCategory(entry.getTaskCategory());
+        response.setWorkIntensity(entry.getWorkIntensity());
+        response.setCreatedAt(entry.getCreatedAt());
+        return response;
+    }
+
+    private BurnoutResponse mapToBurnoutResponse(BurnoutResult result) {
+        BurnoutResponse response = new BurnoutResponse();
+        response.setUserId(result.getUser() != null ? result.getUser().getId() : null);
+        response.setFullName(result.getUser() != null ? result.getUser().getFullName() : null);
+        response.setBurnoutLevel(result.getBurnoutLevel());
+        response.setReason(result.getReason());
+        response.setCalculatedAt(result.getCalculatedAt());
+        response.setPeriodStart(result.getPeriodStart());
+        response.setPeriodEnd(result.getPeriodEnd());
+        return response;
     }
 }
